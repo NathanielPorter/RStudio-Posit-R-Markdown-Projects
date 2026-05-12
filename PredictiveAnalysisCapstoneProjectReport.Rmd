@@ -1,0 +1,566 @@
+---
+title: "Business Forecasting Capstone Project"
+author: "Nathaniel Porter"
+date: "`r format(Sys.Date())`"
+output:
+  html_document:
+    df_print: paged
+  word_document: default
+  pdf_document: default
+always_allow_html: yes
+---
+<style>
+body {
+text-align: justify}
+</style>
+
+```{r echo=FALSE}
+# Don't forget to "Save a Permanent Copy" of this project first!!!!!!
+
+# Please complete the following R programs and answer each of the questions based # on its relevant R output. After you complete this assignment, replace "FirstName # LastName" for author with your name and knit the file into HTML and choose "open # in Browser". After that, you need to save the HTML file into a PDF file. In # # Google Chrome, you do it by choosing "Print..."-> setting "Destination" as "Save # # as PDF"-> Click "Save".
+```
+
+```{r echo=FALSE}
+# To import your CSV data file into this cloud project: First, upload your CSV file. In Files tab in the Output pane, click Upload->Choose File->Open->Ok. Second, as you did in previous assignments, install and load the readr package into R, and use the read_csv() command to read the CSV file into R.
+install.packages("readr")
+install.packages("TSstudio")
+install.packages("ggplot2")
+install.packages("forecast")
+install.packages("TTR")
+install.packages("sqldf") 
+install.packages("dplyr")
+install.packages("tidyr")
+install.packages("zoo")
+
+library(readr)
+library(TSstudio)
+library(ggplot2)
+library(forecast)
+library(TTR)
+library(sqldf)
+library(dplyr)
+library(tidyr)
+library(zoo)
+
+# install and load hrbrthemes package
+install.packages("remotes")
+remotes::install_github("hrbrmstr/hrbrthemes")
+library(hrbrthemes)
+
+SalesData <- read_csv("SalesData.csv")
+CSI <- read_csv("UMCSENT.csv")
+```
+
+# 1. Introduction
+
+## a. Business Interest and Objective
+
+**This superstore sells many different categories of consumer and commercial products, ranging from home goods, to office supplies, electronics, and other consumer products. Recently the company has began an initiative to study sales in each category in order to identify which categories are the top performers during different times of the year. This information will allow the store to anticipate upcoming demand, and shift their promotion focus to these top performers ahead of time in order to maximize sales in these main categories while minimizing expenses in underperforming categories. By maximizing sales in popular categories, the store will anticipate demand and generate more income for future initiatives.**
+
+## b. The Problem to Solve
+
+**By analyzing 4 years worth of sales data, we will identify trends, seasonality, and outliers in key categories, and determine which will likely have the highest customer demand in the upcoming month. A series of regression models will be used to determine Adjusted-Rsq values to explain the effect of predictor values on each sales category. These models will take into account past lagged values as well as the University of Michigan Consumer Sentiment Index values to forecast the next month's sales in each main category.**
+
+# 2. Data Description and Exploration 
+```{r message=FALSE, warning=FALSE}
+# show the total number of records in the dataset using nrow()
+total_orders <- nrow(SalesData)
+# show the first 6 rows of the dataset using head()
+head(SalesData)
+
+# Do some data wrangling to prepare the data for this project
+
+monthly_totals <- as.data.frame(
+  table(format(as.Date(SalesData$`Order Date`, "%m/%d/%Y"), "%Y-%m"))
+)
+
+total_months <- nrow(monthly_totals)
+
+States=length(unique(SalesData$State))
+Categories=length(unique(SalesData$Category))
+SubCategories=length(unique(SalesData$`Sub-Category`))
+
+# Overview of dataset
+total_orders
+total_months
+States
+Categories 
+SubCategories
+
+# Format Consumer Sentiment Index by Year/Month
+names(CSI) <- c("Date", "CSI")
+CSI$Date <- format(as.Date(CSI$Date), "%Y-%m")  # <-- was "%Y-%m-%d"
+
+# Aggregate sales by month and format dates by Year/Month
+total_monthly_sales <- aggregate(
+  Sales ~ format(as.Date(`Order Date`, "%m/%d/%Y"), "%Y-%m"),
+  data = SalesData,
+  sum
+)
+
+names(total_monthly_sales)[1] <- "Date"
+names(total_monthly_sales)[2] <- "Total Sales"
+total_monthly_sales
+
+# Create dataframe aggregating monthly sales by category 
+category_monthly <- aggregate(
+  Sales ~ format(as.Date(`Order Date`, "%m/%d/%Y"), "%Y-%m") + Category,
+  data = SalesData,
+  sum
+)
+
+# Aggregate monthly sales by category
+category_totals <- aggregate(Sales ~ Category, data = category_monthly, sum)
+names(category_monthly)[1] <- "Date"
+category_monthly
+
+# Organize aggregated monthly sales by category into a table and add Consumer Sentiment Index column
+monthly_category_sales <- category_monthly %>%
+  pivot_wider(names_from = Category, values_from = Sales, values_fill = 0)
+  monthly_category_sales <- merge(monthly_category_sales, CSI, by = "Date", all.x = TRUE)
+  names(monthly_category_sales)[names(monthly_category_sales) == "Office Supplies"] <- "Office"
+monthly_category_sales
+ 
+# Create time series for each category
+Furniture.ts <- ts(monthly_category_sales$Furniture,
+                start = c(2015, 1),
+                frequency = 12) # Monthly data
+  
+Technology.ts <- ts(monthly_category_sales$Technology,
+                start = c(2015, 1),
+                frequency = 12)  # Monthly data
+  
+Office.ts <- ts(monthly_category_sales$Office,
+                start = c(2015, 1), 
+                frequency = 12) # Monthly data
+
+# Visualize time series graphs and ACF, PACF
+ts_decompose(Furniture.ts)
+ts_cor(Furniture.ts)
+
+ts_decompose(Technology.ts)
+ts_cor(Technology.ts)
+
+ts_decompose(Office.ts)
+ts_cor(Office.ts)
+```
+**DESCRIBE DATA COLLECTION & TRENDS,CORRELATIONS,SIMILARITIES**
+
+**The above data is drawn from a collection of point-of-sale transactions at a national superstore chain that sells consumer products in multiple categories. These transactions record information such as Order Date, ZIP Code, City, State, Region, Product ID, Customer ID, Category, Sub-Category, and Product Name. Each entry is stored in a transactional database in which each row references the relevant sale information for each transaction. This dataset spans four years from Jan 2015 to Dec 2018, and totals 9800 entries from stores in 49 states, with products from 3 categories, and 17 sub-categories.**
+
+**Upon visualizing these transactions we can see that each category fluctuates in sales throughout the year. These fluctuations show up in the seasonal visualization every few months, with the largest and longest increases occurring at the end of each year. There is also a strong upward trend over the entire dataset which also shows acceleration at each year-end. This could reasonably be attributed to increasing holiday shopping as the holiday season approaches. The largest apparent increase in sales occurred in the Technology category from December-January 2017, however when looking at the associated ACF and PACF charts for each category, there are no significant spike outside the normal distribution range, so this could be seen as normal seasonal activity within a normal distribution.**
+
+# 3. Models and Analysis
+
+## a. Forecasting models
+
+**Furniture sales trend projection**
+
+```{r message=FALSE, warning=FALSE}
+# Create working dataframe with Furniture, Total Sales, and CSI
+total_Furniture <- sqldf('select Date, Furniture, `Total Sales`, CSI from monthly_category_sales 
+                          join total_monthly_sales using(Date)')
+names(total_Furniture)[3] <- "TotalSales"
+
+# Create 1-lagged Total Sales values for Furniture SLR
+total_Furniture$TotalSaleslag1 <- lag(total_Furniture$TotalSales, 1)
+total_Furniture.SLR <- na.omit(total_Furniture)
+
+# Build Furniture SLR predicting Furniture sales using 1-lagged Total Sales as predictor
+Furniture.SLR <- lm(Furniture~TotalSaleslag1, data=total_Furniture.SLR)
+
+# Furniture Multiple Regression Model 1
+# Add 2-lagged Total Sales and remove missing values
+total_Furniture$TotalSaleslag2 <- lag(total_Furniture$TotalSales, 2)
+total_Furniture.MLR1 <- na.omit(total_Furniture)
+
+# Build Furniture MLR1 predicting Furniture sales using 1-lagged and 2-lagged Total Sales as predictors
+Furniture.MLR1 <- lm(Furniture~TotalSaleslag1 + TotalSaleslag2, data = total_Furniture.MLR1)
+
+# Multiple Regression Model 2
+# Add 3-lagged Total Sales and remove missing values
+total_Furniture$TotalSaleslag3 <- lag(total_Furniture$TotalSales, 3)
+total_Furniture.MLR2 <- na.omit(total_Furniture)
+
+# Build Furniture MLR2 predicting Furniture sales using 1-lagged, 2-lagged, and 3-lagged Total Sales as predictors
+Furniture.MLR2 <- lm(Furniture~TotalSaleslag1+TotalSaleslag2+TotalSaleslag3, data=total_Furniture.MLR2)
+
+# Multiple Regression Model 3
+# Add CSI lag and remove missing values
+total_Furniture$TotalSaleslag1 <- lag(total_Furniture$TotalSales, 1)
+total_Furniture$CSIlag1 <- lag(total_Furniture$CSI, 1)
+total_Furniture.MLR3 <- na.omit(total_Furniture)
+
+# Build Furniture MLR3 predicting Furniture sales using 1-lagged Total Sales and CSI as predictor
+Furniture.MLR3 <- lm(Furniture ~ TotalSaleslag1+CSIlag1, data=total_Furniture.MLR3)
+total_Furniture
+
+Furniture.SLR
+Furniture.MLR1
+Furniture.MLR2
+Furniture.MLR3
+```
+
+**Technology sales trend projection**
+```{r message=FALSE, warning=FALSE}
+# Create working dataframe with Technology, Total Sales, and CSI
+total_Technology <- sqldf('select Date, Technology, `Total Sales`, CSI from monthly_category_sales 
+                          join total_monthly_sales using(Date)')
+names(total_Technology)[3] <- "TotalSales"
+
+# Create 1-lagged Total Sales values for Technology SLR
+total_Technology$TotalSaleslag1 <- lag(total_Technology$TotalSales, 1)
+total_Technology.SLR <- na.omit(total_Technology)
+
+# Build Technology SLR predicting Technology sales using 1-lagged Total Sales as predictor
+Technology.SLR <- lm(Technology~TotalSaleslag1, data=total_Technology.SLR)
+
+# Technology Multiple Regression Model 1
+# Add 2-lagged Total Sales and remove missing values
+total_Technology$TotalSaleslag2 <- lag(total_Technology$TotalSales, 2)
+total_Technology.MLR1 <- na.omit(total_Technology)
+
+# Build Technology MLR1 predicting Technology sales using 1-lagged and 2-lagged Total Sales as predictors
+Technology.MLR1 <- lm(Technology~TotalSaleslag1+TotalSaleslag2, data=total_Technology.MLR1)
+
+# Multiple Regression Model 2
+# Add 3-lagged Total Sales and remove missing values
+total_Technology$TotalSaleslag3 <- lag(total_Technology$TotalSales, 3)
+total_Technology.MLR2 <- na.omit(total_Technology)
+
+# Build Technology MLR2 predicting Technology sales using 1-lagged, 2-lagged, and 3-lagged Total Sales as predictors
+Technology.MLR2 <- lm(Technology~TotalSaleslag1+TotalSaleslag2+TotalSaleslag3, data=total_Technology.MLR2)
+
+# Multiple Regression Model 3
+# Add CSI lag and remove missing values
+total_Technology$TotalSaleslag1 <- lag(total_Technology$TotalSales, 1)
+total_Technology$CSIlag1 <- lag(total_Technology$CSI, 1)
+total_Technology.MLR3 <- na.omit(total_Technology)
+
+# Build Technology MLR3 predicting Technology sales using 1-lagged Total Sales and CSI as predictor
+Technology.MLR3 <- lm(Technology ~ TotalSaleslag1+CSIlag1, data=total_Technology.MLR3)
+total_Technology
+
+Technology.SLR
+Technology.MLR1
+Technology.MLR2
+Technology.MLR3
+```
+
+**Office Supplies sales trend projection**
+```{r message=FALSE, warning=FALSE}
+# Create working dataframe with Office, Total Sales, and CSI
+total_Office <- sqldf('select Date, Office, `Total Sales`, CSI from monthly_category_sales 
+                          join total_monthly_sales using(Date)')
+names(total_Office)[3] <- "TotalSales"
+
+# Create 1-lagged Total Sales values for Office SLR
+total_Office$TotalSaleslag1 <- lag(total_Office$TotalSales, 1)
+total_Office.SLR <- na.omit(total_Office)
+
+# Build Office SLR predicting Office sales using 1-lagged Total Sales as predictor
+Office.SLR <- lm(Office~TotalSaleslag1, data=total_Office.SLR)
+
+# Office Multiple Regression Model 1
+# Add 2-lagged Total Sales and remove missing values
+total_Office$TotalSaleslag2 <- lag(total_Office$TotalSales, 2)
+total_Office.MLR1 <- na.omit(total_Office)
+
+# Build Office MLR1 predicting Office sales using 1-lagged and 2-lagged Total Sales as predictors
+Office.MLR1 <- lm(Office~TotalSaleslag1+TotalSaleslag2, data=total_Office.MLR1)
+
+# Multiple Regression Model 2
+# Add 3-lagged Total Sales and remove missing values
+total_Office$TotalSaleslag3 <- lag(total_Office$TotalSales, 3)
+total_Office.MLR2 <- na.omit(total_Office)
+
+# Build Office MLR2 predicting Office sales using 1-lagged, 2-lagged, and 3-lagged Total Sales as predictors
+Office.MLR2 <- lm(Office~TotalSaleslag1+TotalSaleslag2+TotalSaleslag3, data=total_Office.MLR2)
+
+# Multiple Regression Model 3
+# Add CSI lag and remove missing values
+total_Office$TotalSaleslag1 <- lag(total_Office$TotalSales, 1)
+total_Office$CSIlag1 <- lag(total_Office$CSI, 1)
+total_Office.MLR3 <- na.omit(total_Office)
+
+# Build Office MLR3 predicting Office sales using 1-lagged Total Sales and CSI as predictor
+Office.MLR3 <- lm(Office ~ TotalSaleslag1+CSIlag1, data=total_Office.MLR3)
+total_Office
+
+Office.SLR
+Office.MLR1
+Office.MLR2
+Office.MLR3
+```
+
+## ARIMA Models:
+
+**Furniture sales ARIMA model**
+```{r message=FALSE, warning=FALSE}
+total_Furniture.ts <- ts(monthly_category_sales$Furniture)
+ts_plot(total_Furniture.ts)
+ts_cor(total_Furniture.ts)
+
+# use BIC to identify the top three candidate models
+auto.arima(total_Furniture.ts[1:33], trace=TRUE, stationary=FALSE, seasonal=FALSE, ic=c("bic"))
+
+# build the top three candidate models using the training data
+Furniture.candidate1<-Arima(total_Furniture.ts[1:36], order=c(1,0,1))
+Furniture.candidate2<-Arima(total_Furniture.ts[1:36], order=c(2,0,0))
+Furniture.candidate3<-Arima(total_Furniture.ts[1:36], order=c(1,0,0))
+
+# apply the top three candidate models to predict for the most recent validation data observations
+Furniture.validation1<-Arima(total_Furniture.ts[37:48], model=Furniture.candidate1)
+Furniture.validation2<-Arima(total_Furniture.ts[37:48], model=Furniture.candidate2)
+Furniture.validation3<-Arima(total_Furniture.ts[37:48], model=Furniture.candidate3)
+```
+**Technology sales ARIMA model**
+```{r message=FALSE, warning=FALSE}
+total_Technology.ts <- ts(monthly_category_sales$Technology)
+ts_plot(total_Technology.ts)
+ts_cor(total_Technology.ts)
+
+# use BIC to identify the top three candidate models
+auto.arima(total_Technology.ts[1:33], trace=TRUE, stationary=FALSE, seasonal=FALSE, ic=c("bic"))
+
+# build the top three candidate models using the training data
+Technology.candidate1<-Arima(total_Technology.ts[1:36], order=c(1,0,1))
+Technology.candidate2<-Arima(total_Technology.ts[1:36], order=c(2,0,0))
+Technology.candidate3<-Arima(total_Technology.ts[1:36], order=c(1,0,0))
+
+# apply the top three candidate models to predict for the most recent validation data observations
+Technology.validation1<-Arima(total_Technology.ts[37:48], model=Technology.candidate1)
+Technology.validation2<-Arima(total_Technology.ts[37:48], model=Technology.candidate2)
+Technology.validation3<-Arima(total_Technology.ts[37:48], model=Technology.candidate3)
+```
+
+**Office Supplies sales ARIMA model**
+```{r message=FALSE, warning=FALSE}
+total_Office.ts <- ts(monthly_category_sales$Office)
+ts_plot(total_Office.ts)
+ts_cor(total_Office.ts)
+
+# use BIC to identify the top three candidate models
+auto.arima(total_Office.ts[1:33], trace=TRUE, stationary=FALSE, seasonal=FALSE, ic=c("bic"))
+
+# build the top three candidate models using the training data
+Office.candidate1<-Arima(total_Office.ts[1:36], order=c(1,0,1))
+Office.candidate2<-Arima(total_Office.ts[1:36], order=c(2,0,0))
+Office.candidate3<-Arima(total_Office.ts[1:36], order=c(1,0,0))
+
+# apply the top three candidate models to predict for the most recent validation data observations
+Office.validation1<-Arima(total_Office.ts[37:48], model=Office.candidate1)
+Office.validation2<-Arima(total_Office.ts[37:48], model=Office.candidate2)
+Office.validation3<-Arima(total_Office.ts[37:48], model=Office.candidate3)
+```
+
+## b. Model performance comparison 
+
+**Furniture sales trend projection model Adjusted-Rsq values**
+```{r message=FALSE, warning=FALSE}
+# report the Adjusted-Rsq values using "summary()$adj.r.squared" command
+summary(Furniture.SLR)$adj.r.squared
+summary(Furniture.MLR1)$adj.r.squared
+summary(Furniture.MLR2)$adj.r.squared
+summary(Furniture.MLR3)$adj.r.squared
+```
+
+**Technology sales trend projection model Adjusted-Rsq values**
+```{r message=FALSE, warning=FALSE}
+# report the Adjusted-Rsq values using "summary()$adj.r.squared" command
+summary(Technology.SLR)$adj.r.squared
+summary(Technology.MLR1)$adj.r.squared
+summary(Technology.MLR2)$adj.r.squared
+summary(Technology.MLR3)$adj.r.squared
+```
+
+**Office Supplies sales trend projection model Adjusted-Rsq values**
+```{r message=FALSE, warning=FALSE}
+# report the Adjusted-Rsq values using "summary()$adj.r.squared" command
+summary(Office.SLR)$adj.r.squared
+summary(Office.MLR1)$adj.r.squared
+summary(Office.MLR2)$adj.r.squared
+summary(Office.MLR3)$adj.r.squared
+```
+
+# Decide the best trend projection model for each sales category:
+
+**The best trend projection model for Furniture sales is Furniture.SLR**
+
+**The best trend projection model for Technology sales is Technology.MLR3**
+
+**The best trend projection model for Office Supplies sales is Office.MLR3**
+
+**Furniture sales ARIMA candidate model MAPE**
+```{r message=FALSE, warning=FALSE}
+# calculate MAPE for each of the top three candidate models
+accuracy(Furniture.validation1)
+accuracy(Furniture.validation2)
+accuracy(Furniture.validation3)
+```
+
+**Technology sales ARIMA candidate model MAPE**
+```{r message=FALSE, warning=FALSE}
+# calculate MAPE for each of the top three candidate models
+accuracy(Technology.validation1)
+accuracy(Technology.validation2)
+accuracy(Technology.validation3)
+```
+
+**Office Supplies sales ARIMA candidate model MAPE**
+```{r message=FALSE, warning=FALSE}
+# calculate MAPE for each of the top three candidate models
+accuracy(Office.validation1)
+accuracy(Office.validation2)
+accuracy(Office.validation3)
+```
+
+**The best ARIMA model for Furniture sales is ARIMA(2,0,0) with non-zero mean.**
+
+**The best ARIMA model for Technology sales is ARIMA(2,0,0) with non-zero mean.**
+
+**The best ARIMA model for Office Supplies is ARIMA(2,0,0) with non-zero mean.**
+
+## c. Data forecasting
+
+**Forecast for Furniture sales for next month**
+```{r message=FALSE, warning=FALSE}
+# 1. use the best trend projection model + AR(1) model for Furniture sales to produce the upper bound of 90% range forecast for next week.
+
+# peel off the predicted trend from the observed Furniture sales to obtain their residuals.
+total_Furniture.SLR$Residual<-total_Furniture.SLR$Furniture-Furniture.SLR$fitted.values
+
+# use the ts_cor() to create the ACF and PACF charts of the residual data
+Residual.ts<-ts(total_Furniture.SLR$Residual)
+
+# Use AR(1) Model to predict the Furniture sales residual data.  
+Furniture.AR.model <- Arima(Residual.ts, order = c(1,0,0))
+# Add the epsilon column (i.e., after peeling off trend and autocorrelation components) # into the dataframe "CSI.MLR3$epsilon" 
+total_Furniture.SLR$epsilon<-Furniture.AR.model$residuals 
+
+# produce forecasts of Furniture sales residual for the next month 
+Furniture.residual.forecast<- forecast(Furniture.AR.model, h = 1, level=c(90)) # h=1 indicates one time step forward forecast; level=c(90) indicates we build 90% range forecast  
+
+# produce forecasts of trend of Furniture sales in next month
+Furniture.newdata<-data.frame(TotalSaleslag1=total_Furniture$TotalSaleslag1[48])
+Furniture.trend.forecast<- predict(Furniture.SLR, # using the best trend model "SLR" to make the forecast 
+        newdata = Furniture.newdata, # provide the predictor value
+        interval = "confidence", # output the range forecast for the trend  
+        level=0.90 # with 90% probability 
+)
+
+Furniture.trend.forecast<-data.frame(Furniture.trend.forecast) # convert "trend.forecast" into a data frame
+
+# produce a forecast value for Furniture sales in next month
+Furniture.sales.forecast1<-Furniture.trend.forecast$upr + as.numeric(Furniture.residual.forecast$upper) # upper bound of 90% range forecast of Furniture sales in next month (Note: the result is not really mathematically correct, but good enough for practical purpose)
+Furniture.sales.forecast1
+
+# 2. use the best ARIMA model for Furniture to produce the upper bound of 90% range forecast for next month
+Furniture.fit.best<-Arima(total_Furniture.ts[1:48], order = c(2, 0, 0))
+Furniture_sales.nextweek<- forecast(Furniture.fit.best, h = 1, level=c(90))
+Furniture.sales.forecast2<-as.numeric(Furniture_sales.nextweek$upper)
+Furniture.sales.forecast2
+```
+
+**Forecast for Technology sales for next month**
+```{r message=FALSE, warning=FALSE}
+# 1. use the best trend projection model + AR(1) model for Technology sales to produce the upper bound of 90% range forecast for next week.
+
+# peel off the predicted trend from the observed Technology sales to obtain their residuals.
+total_Technology.MLR3$Residual<-total_Technology.MLR3$Technology-Technology.MLR3$fitted.values
+
+# use the ts_cor() to create the ACF and PACF charts of the residual data
+Residual.ts<-ts(total_Technology.MLR3$Residual)
+
+# Use AR(1) Model to predict the Technology sales residual data.  
+Technology.AR.model <- Arima(Residual.ts, order = c(1,0,0))
+# Add the epsilon column (i.e., after peeling off trend and autocorrelation components) # into the dataframe "CSI.MLR3$epsilon" 
+total_Technology.MLR3$epsilon<-Technology.AR.model$residuals 
+
+# produce forecasts of Technology sales residual for the next month 
+Technology.residual.forecast<- forecast(Technology.AR.model, h=1, level=c(90)) # h=1 indicates one time step forward forecast; level=c(90) indicates we build 90% range forecast  
+
+# produce forecasts of trend of Technology sales in next month
+Technology.newdata<-data.frame(TotalSaleslag1=total_Technology$TotalSaleslag1[48],
+                              CSIlag1=total_Technology$CSI[48])
+Technology.trend.forecast<- predict(Technology.MLR3, # using the best trend model "MLR3" to make the forecast 
+        newdata = Technology.newdata, # provide the predictor value
+        interval = "confidence", # output the range forecast for the trend  
+        level=0.90 # with 90% probability 
+)
+
+Technology.trend.forecast<-data.frame(Technology.trend.forecast) # convert "trend.forecast" into a data frame
+
+# produce a forecast value for Technology sales in next month
+Technology.sales.forecast1<-Technology.trend.forecast$upr + as.numeric(Technology.residual.forecast$upper) # upper bound of 90% range forecast of Technology sales in next month (Note: the result is not really mathematically correct, but good enough for practical purpose)
+Technology.sales.forecast1
+
+# 2. use the best ARIMA model for Technology to produce the upper bound of 90% range forecast for next month
+Technology.fit.best<-Arima(total_Technology.ts[1:48], order = c(2, 0, 0))
+Technology_sales.nextweek<- forecast(Technology.fit.best, h = 1, level=c(90))
+Technology.sales.forecast2<-as.numeric(Technology_sales.nextweek$upper)
+Technology.sales.forecast2
+```
+
+**Forecast for Office Supplies sales for next month**
+```{r message=FALSE, warning=FALSE}
+# 1. use the best trend projection model + AR(1) model for Office sales to produce the upper bound of 90% range forecast for next week.
+
+# peel off the predicted trend from the observed Office sales to obtain their residuals.
+total_Office.MLR3$Residual<-total_Office.MLR3$Office-Office.MLR3$fitted.values
+
+# use the ts_cor() to create the ACF and PACF charts of the residual data
+Residual.ts<-ts(total_Office.MLR3$Residual)
+
+# Use AR(1) Model to predict the Office sales residual data.  
+Office.AR.model <- Arima(Residual.ts, order = c(1,0,0))
+# Add the epsilon column (i.e., after peeling off trend and autocorrelation components) # into the dataframe "CSI.MLR3$epsilon" 
+total_Office.MLR3$epsilon<-Office.AR.model$residuals 
+
+# produce forecasts of Office sales residual for the next month 
+Office.residual.forecast<- forecast(Office.AR.model, h = 1, level=c(90)) # h=1 indicates one time step forward forecast; level=c(90) indicates we build 90% range forecast  
+
+# produce forecasts of trend of Office sales in next month
+Office.newdata<-data.frame(TotalSaleslag1=total_Office$TotalSaleslag1[48],
+                              CSIlag1=total_Office$CSI[48])
+Office.trend.forecast<- predict(Office.MLR3, # using the best trend model "MLR3" to make the forecast 
+        newdata = Office.newdata, # provide the predictor value
+        interval = "confidence", # output the range forecast for the trend  
+        level=0.90 # with 90% probability 
+)
+
+Office.trend.forecast<-data.frame(Office.trend.forecast) # convert "trend.forecast" into a data frame
+
+# produce a forecast value for Office sales in next month
+Office.sales.forecast1<-Office.trend.forecast$upr + as.numeric(Office.residual.forecast$upper) # upper bound of 90% range forecast of Office sales in next month (Note: the result is not really mathematically correct, but good enough for practical purpose)
+Office.sales.forecast1
+
+# 2. use the best ARIMA model for Office to produce the upper bound of 90% range forecast for next month
+Office.fit.best<-Arima(total_Office.ts[1:48], order = c(2, 0, 0))
+Office_sales.nextweek<- forecast(Office.fit.best, h = 1, level=c(90))
+Office.sales.forecast2<-as.numeric(Office_sales.nextweek$upper)
+Office.sales.forecast2
+```
+
+# 4. Discussion and Recommendation 
+
+**Best Regression + AR(1) Model:** Office Supplies MLR3 
+		 Adjusted-Rsq: 0.149248
+		     Forecast: 11060.74
+
+**Best ARIMA Model:**
+Office Supplies ARIMA(2,0,0) 			
+			 MAPE: 31.11716
+		     Forecast: 9685.941
+((2,0,0) was chosen because when considering MAPE as well as BIC, it is better than just BIC alone using (0,0,0) which 
+was not meaningfully different than other ARIMA orders.
+
+Initially in this analysis, two other predictor factors were used in the MLR3 models. The first, a metric called Consumer Confidence Index which measures consumers' level of financial comfortability based on current income, costs and short-term future purchasing intentions such as vactions, cars, houses and other discretionary spending. However, this metric did show enough variance over the relevant dates range of Jan 2015-Dec 2018, and did not result in meaningful Regression + AR(1) Adjusted-Rsq or ARIMA models. The Adjusted-Rsq values were all extremely low, or negative in the case of the Technology category. Another predictor variable was used - the 30 Year Mortgage Rate. This showed minor improvements but still did not result in helpful or meaningful model results. The only case where model results showed positive correlation were in the Office Supplies MLR3, however this was likely due to spurious correlation because if mortgage rates and office supplies really are correlated it would likely show in the other categories as well.
+
+Ultimately, a third factor was chosen - Consumer Sentiment Index. This index is similar to Consumer Confidence Index, however the survey in which the data is collected take into account more specific purchasing patterns such as household goods, and whether the survey responder feels more financially comfortable than one year ago, and their sentiment on the upcoming year. This metric showed somewhat more variance than the Consumer Confidence Index, and is more stationary data than the 30-Year Mortgage rate. This resulted in much better model results, and showed meaningful correlation 2 out of 3 categories, Technology and Office Supplies. Only the Furniture category SLR model was marginally better than the Furniture MLR3 model. 
+
+Forecasting results were all within reasonable bounds based on historical data, and only the Technology sales forecast shows a somewhat higher prediction. This would make sense due to Technology sales historically showing spikes in months December and January.
+
+The recommendation from these findings is that using recent sales performance within only 1-2 months is more useful than 3 or more, and that the Consumer Sentiment Index is a better outside predicting factor to use for multimple regression models. Because these categories showed positive correlation, it can be assumed that total store sales across all categories will increase with the Consumer Sentiment Index.
+
+
